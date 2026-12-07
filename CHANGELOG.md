@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+- Compare frame counts when FFprobe reports an unknown average frame rate.
+  When comparable counts are unavailable, require comparable average rates
+  and report validation errors per file so the batch can continue.
+- Use single-pass x264 for clips of up to four frames. For two-frame sources
+  with matching nominal and average rates, use source-rate CFR to prevent
+  coincident output timestamps. Tighten duration validation for short clips.
+- Leave uncertain destination entries in place after a copy or checksum
+  failure, report the target for manual review, and keep the local recovery
+  copy.
+- Limit HandBrakeCLI update checks and replacements to ClipFitTT's private
+  executable. Keep external CLIs available for encoding.
+
 ## 0.9.5-beta.1 — 2026-12-07
 
 - Package the terminal progress improvements as ClipFitTT Beta 0.9.5

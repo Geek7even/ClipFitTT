@@ -147,6 +147,50 @@ class ProbeReuseTests(unittest.TestCase):
             compress.verify(metadata(width=640), candidate, 100, probes=cache)
         self.assertEqual(self.probe.call_count, 1)
 
+    def test_unknown_rates_use_matching_frame_counts(self):
+        candidate = self.root / 'candidate.mp4'
+        candidate.write_bytes(b'packed video')
+        original, packed = metadata(), metadata()
+        original['video']['avg_frame_rate'] = '0/0'
+        packed['video']['avg_frame_rate'] = 'N/A'
+        self.probe.return_value = packed
+        self.probe.side_effect = None
+        self.assertIs(compress.verify(original, candidate, 100), packed)
+        packed['duration'] = 2.5
+        with self.assertRaisesRegex(RuntimeError, '输出视频时长发生变化'):
+            compress.verify(original, candidate, 100)
+        packed['duration'] = 2
+        packed['video']['nb_frames'] = '59'
+        with self.assertRaisesRegex(RuntimeError, '输出帧数发生变化'):
+            compress.verify(original, candidate, 100)
+
+    def test_two_frames_with_collapsed_output_timestamps_are_rejected(self):
+        candidate = self.root / 'candidate.mp4'
+        candidate.write_bytes(b'packed video')
+        original, packed = metadata(), metadata()
+        original['video'].update(avg_frame_rate='25/1', nb_frames='2')
+        packed['video'].update(avg_frame_rate='50/1', nb_frames='2')
+        original['duration'], packed['duration'] = 0.08, 0.04
+        self.probe.return_value = packed
+        self.probe.side_effect = None
+        with self.assertRaisesRegex(RuntimeError, '输出视频时长发生变化'):
+            compress.verify(original, candidate, 100)
+
+    def test_missing_frame_counts_require_comparable_average_rates(self):
+        candidate = self.root / 'candidate.mp4'
+        candidate.write_bytes(b'packed video')
+        original, packed = metadata(), metadata()
+        original['video']['nb_frames'] = 'N/A'
+        self.probe.return_value = packed
+        self.probe.side_effect = None
+        self.assertIs(compress.verify(original, candidate, 100), packed)
+        packed['video']['avg_frame_rate'] = '24/1'
+        with self.assertRaisesRegex(RuntimeError, '输出平均帧率发生变化'):
+            compress.verify(original, candidate, 100)
+        packed['video']['avg_frame_rate'] = '0/0'
+        with self.assertRaisesRegex(RuntimeError, '无法比对'):
+            compress.verify(original, candidate, 100)
+
     def test_changed_best_is_reprobed_before_publication(self):
         transcode = compress.transcode
         self.codec = 'mpeg4'

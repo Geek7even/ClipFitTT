@@ -29,6 +29,8 @@ LIMIT = 100_000_000
 TARGET_RATIO = 0.999
 # Bound metadata inspection without limiting the encoding duration.
 PROBE_TIMEOUT_SECONDS = 60
+# Keep a separate validation tolerance for clips with only a few frames.
+SHORT_CLIP_FRAMES = 4
 # Permit muxer/playback tags, not source descriptions or track names.
 FORMAT_TAGS = frozenset({'major_brand', 'minor_version', 'compatible_brands',
                          'encoder', 'creation_time'})
@@ -207,6 +209,24 @@ def verify_metadata(info):
             raise RuntimeError('输出含未允许的轨道元数据，不发布该输出。')
 
 
+def frame_count(stream):
+    """Return the positive frame count, or None for missing probe metadata."""
+    try:
+        count = int(stream.get('nb_frames'))
+    except (TypeError, ValueError):
+        return None
+    return count if count > 0 else None
+
+
+def video_rate(stream, field='avg_frame_rate'):
+    """Read a positive probe rate, treating ffprobe's 0/0 as unknown."""
+    try:
+        rate = float(Fraction(stream.get(field, '0/0')))
+    except (TypeError, ValueError, ZeroDivisionError, OverflowError):
+        return None
+    return rate if math.isfinite(rate) and rate > 0 else None
+
+
 def verify(source, path, limit, *, probes=None):
     """Validate output and return its probe metadata.
 
@@ -229,16 +249,26 @@ def verify(source, path, limit, *, probes=None):
     if output['dimensions'] != source['dimensions']:
         raise RuntimeError(f"分辨率发生变化：{source['dimensions']} → {output['dimensions']}，不发布该输出。")
     a, b = source['video'], output['video']
-    fps = float(Fraction(a.get('avg_frame_rate', '0/1')))
-    # Allow short timestamp normalization, scaled for slow frame rates.
-    if abs(output['duration'] - source['duration']) > max(0.15, 2 / max(fps, 1)):
+    source_frames, output_frames = frame_count(a), frame_count(b)
+    source_fps, output_fps = video_rate(a), video_rate(b)
+    # Frame count and duration can scale the tolerance when the source
+    # rate is unknown, without substituting for a reported rate comparison.
+    fps = source_fps or ((source_frames or 0) / source['duration']) or output_fps or 1
+    # For a few frames the usual tolerance can hide a collapsed timestamp.
+    duration_tolerance = max(0.15, 2 / max(fps, 1))
+    if source_frames is not None and source_frames <= SHORT_CLIP_FRAMES:
+        duration_tolerance = 0.5 * source['duration'] / source_frames
+    if abs(output['duration'] - source['duration']) > duration_tolerance:
         raise RuntimeError('输出视频时长发生变化，不发布该输出。')
-    # Prefer exact frame counts; use average-rate tolerance if unavailable.
-    if a.get('nb_frames', 'N/A') != 'N/A' and b.get('nb_frames', 'N/A') != 'N/A':
-        if int(a['nb_frames']) != int(b['nb_frames']):
+    # An unknown average rate does not invalidate matching frame counts.
+    if source_frames is not None and output_frames is not None:
+        if source_frames != output_frames:
             raise RuntimeError('输出帧数发生变化，不发布该输出。')
-    elif fps and abs(float(Fraction(b['avg_frame_rate'])) - fps) > max(0.01, fps * 0.001):
-        raise RuntimeError('输出平均帧率发生变化，不发布该输出。')
+    else:
+        if source_fps is None or output_fps is None:
+            raise RuntimeError('无法比对源视频与输出的帧数或平均帧率，不发布该输出。')
+        if abs(output_fps - source_fps) > max(0.01, source_fps * 0.001):
+            raise RuntimeError('输出平均帧率发生变化，不发布该输出。')
     if len(output['audio']) != len(source['audio']):
         raise RuntimeError('输出音轨数量发生变化，不发布该输出。')
     verify_metadata(output)
@@ -251,7 +281,7 @@ def publish(temp, source):
     """Copy verified media beside the source without overwriting a file.
 
     Reserve a numbered _compressed.mp4 name with exclusive creation, then
-    verify the copy's size and SHA-256. On failure, attempt to remove that
+    verify the copy's size and SHA-256. On failure, report the unverified
     destination and leave the local input available for recovery. The new
     destination can be visible while copying; completion is not atomic.
 
@@ -294,11 +324,10 @@ def publish(temp, source):
         except BaseException as error:
             app_logging.event('publish_failed', category='publish', level='error',
                               reason='io_error', private_detail=str(error))
-            # Only remove the new destination that this invocation created.
-            try:
-                output.unlink()
-            except OSError:
-                print(f'未能清理未完成的输出，请检查：{output}', file=sys.stderr, flush=True)
+            # A shared directory entry can change between a stat and an
+            # unlink. Leave the path alone and report it for manual review.
+            print(f'目标文件未通过完整保存校验，请核查后再使用或清理：{output}',
+                  file=sys.stderr, flush=True)
             raise
 
 
@@ -387,6 +416,20 @@ def transcode(source, info, limit, working, log, *, probes=None):
     probes = ProbeCache() if probes is None else probes
     duration = info['duration']
     count = len(info['audio'])
+    frames = frame_count(info['video'])
+    fps = video_rate(info['video'])
+    # A few frames can leave x264 without enough statistics for a second pass.
+    # Prefer the container count; estimate from the video clock if absent.
+    if frames is None and fps is not None:
+        frames = duration * fps
+    single_pass = frames is not None and frames <= SHORT_CLIP_FRAMES
+    mode = '单遍' if single_pass else '两遍'
+    pass_flags = ['--no-multi-pass'] if single_pass else ['--multi-pass', '--turbo']
+    # HandBrake can give both frames the same timestamp in VFR mode.
+    # Use source-rate CFR for two frames with matching nominal/average rates.
+    timing = '--vfr'
+    if frames == 2 and fps is not None and fps == video_rate(info['video'], 'r_frame_rate'):
+        timing = '--cfr'
     # Budget all audio tracks, MP4 tables, and packet overhead before video.
     total_kbps = limit * TARGET_RATIO * 8 / duration / 1000
     # Budget every selected audio track; units here are decimal kbit/s.
@@ -397,7 +440,7 @@ def transcode(source, info, limit, working, log, *, probes=None):
     if video_kbps < 10:
         raise RuntimeError('视频过长，100 MB 无法容纳可编码的视频码率。')
     print(f'\n源文件：{source}\n时长：{duration:.3f} 秒；分辨率：{info["dimensions"]}；'
-          f'目标：小于 {limit / 1e6:g} MB\n使用 HandBrake 同源帧率；H.264 两遍编码；音轨：{count}', flush=True)
+          f'目标：小于 {limit / 1e6:g} MB\n使用 HandBrake 同源帧率；H.264 {mode}编码；音轨：{count}', flush=True)
     best = working / 'best.mp4'
     candidate = working / 'candidate.mp4'
     previous = None
@@ -411,7 +454,7 @@ def transcode(source, info, limit, working, log, *, probes=None):
                    '-Z', 'ClipFitTT', '-i', str(source), '-o', str(candidate),
                    '--min-duration', '0', '-f', 'av_mp4', '-e', 'x264',
                    '--encoder-preset', 'medium', '-b', str(video_kbps),
-                   '--multi-pass', '--turbo', '--vfr', '--crop-mode', 'none',
+                   *pass_flags, timing, '--crop-mode', 'none',
                    '--crop', '0:0:0:0', '--no-comb-detect', '--no-decomb',
                    '--no-deinterlace', '--no-detelecine', '--no-markers',
                    '--optimize', '--subtitle', 'none',
@@ -587,12 +630,7 @@ def run_batch(args, batch):
                 failures += 1
                 print(f'\n失败：{filename}\n{error}', file=sys.stderr, flush=True)
     with task_log('update'):
-        try:
-            cli_update.check_for_updates(Path(tool('HandBrakeCLI')), ROOT)
-        except (OSError, RuntimeError) as error:
-            app_logging.event('update_failed', category='update', level='error',
-                              status='failed', private_detail=str(error))
-            print(f'HandBrakeCLI 更新检查未完成：{error}。已完成的视频不受影响。', file=sys.stderr)
+        cli_update.check_for_updates(ROOT)
     batch.event('batch_completed', failures=failures)
     print(f'\n全部处理结束，失败 {failures} 个。', flush=True)
     return int(bool(failures))

@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """Regression coverage for SMB-safe saving and recoverable encode results."""
+from contextlib import redirect_stderr
 import errno
 import importlib.util
+import io
 from pathlib import Path
 import tempfile
 import unittest
@@ -33,14 +35,17 @@ class PublishTests(unittest.TestCase):
         self.assertEqual(saved.read_bytes(), self.encoded.read_bytes())
         self.assertEqual(existing.read_bytes(), b'existing output')
 
-    def test_failed_copy_removes_only_its_partial_output(self):
+    def test_failed_copy_reports_unverified_output_and_preserves_recovery(self):
         def interrupted_copy(source, destination, **kwargs):
             destination.write(b'partial')
             raise OSError(errno.EIO, 'NAS disconnected')
-        with mock.patch.object(compress.shutil, 'copyfileobj', side_effect=interrupted_copy):
-            with self.assertRaises(OSError):
+        with (mock.patch.object(compress.shutil, 'copyfileobj', side_effect=interrupted_copy),
+              redirect_stderr(io.StringIO()) as console):
+            with self.assertRaisesRegex(OSError, 'NAS disconnected'):
                 compress.publish(self.encoded, self.source)
-        self.assertFalse((self.root / '中文 video_compressed.mp4').exists())
+        output = self.root / '中文 video_compressed.mp4'
+        self.assertEqual(output.read_bytes(), b'partial')
+        self.assertIn(str(output), console.getvalue())
         self.assertTrue(self.encoded.exists())
 
     def test_corrupt_copy_is_rejected(self):
@@ -49,7 +54,8 @@ class PublishTests(unittest.TestCase):
         with mock.patch.object(compress.shutil, 'copyfileobj', side_effect=corrupt_copy):
             with self.assertRaises(OSError):
                 compress.publish(self.encoded, self.source)
-        self.assertFalse((self.root / '中文 video_compressed.mp4').exists())
+        self.assertEqual((self.root / '中文 video_compressed.mp4').read_bytes(),
+                         b'x' * self.encoded.stat().st_size)
         self.assertTrue(self.encoded.exists())
 
     def test_save_failure_keeps_local_encoded_result(self):

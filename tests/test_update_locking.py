@@ -44,6 +44,9 @@ class UpdateLockTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
         self.binary = self.root / 'bin/HandBrakeCLI'
+        self.binary.parent.mkdir()
+        self.binary.write_bytes(b'private CLI')
+        self.binary.chmod(0o755)
         self.release = dict(version='1.12.0')
         self.addCleanup(mock.patch.stopall)
         self.version = mock.patch.object(cli_update, 'binary_version', return_value='1.11.2').start()
@@ -58,17 +61,69 @@ class UpdateLockTests(unittest.TestCase):
         def encode(*args):
             self.assertFalse(lock_available(self.root))
 
-        def check(binary, root):
+        def check(root):
             self.assertEqual(root, self.root)
             self.assertTrue(lock_available(root))
 
         with mock.patch.object(compress, 'ROOT', self.root), \
                 mock.patch.object(compress, 'compress', side_effect=encode), \
-                mock.patch.object(compress, 'tool', return_value=str(self.binary)), \
                 mock.patch.object(cli_update, 'check_for_updates', side_effect=check) as updater, \
                 mock.patch.object(sys, 'argv', ['clipfittt', 'sample.mp4']):
             self.assertEqual(compress.main(), 0)
         updater.assert_called_once()
+
+    def test_batch_keeps_external_cli_out_of_updates_when_private_cli_is_unusable(self):
+        external = self.root / 'external' / 'HandBrakeCLI'
+        external.parent.mkdir()
+        external.write_bytes(b'external CLI')
+        external.chmod(0o755)
+        for private_exists in (True, False):
+            with self.subTest(private_exists=private_exists):
+                if private_exists:
+                    self.binary.chmod(0o644)
+                else:
+                    self.binary.unlink()
+                with (mock.patch.object(compress, 'ROOT', self.root),
+                      mock.patch.object(compress, 'compress'),
+                      mock.patch.object(compress, 'tool', return_value=str(external)) as lookup,
+                      mock.patch.object(sys, 'argv', ['clipfittt', 'sample.mp4']),
+                      mock.patch('builtins.input') as prompt,
+                      contextlib.redirect_stderr(io.StringIO()) as console):
+                    self.assertEqual(compress.main(), 0)
+                self.assertIn('缺失或不可执行', console.getvalue())
+                lookup.assert_not_called()
+                prompt.assert_not_called()
+                self.version.assert_not_called()
+                self.latest.assert_not_called()
+                self.install.assert_not_called()
+                self.assertEqual(external.read_bytes(), b'external CLI')
+
+    def test_update_rejects_symlinked_binary_or_bin_directory(self):
+        external = self.root / 'external' / 'HandBrakeCLI'
+        external.parent.mkdir()
+        self.binary.rename(external)
+        self.binary.symlink_to(external)
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(cli_update.check_for_updates(self.root), 'failed')
+            self.binary.unlink()
+            self.binary.parent.rmdir()
+            self.binary.parent.symlink_to(external.parent, target_is_directory=True)
+            self.assertEqual(cli_update.check_for_updates(self.root), 'failed')
+        self.version.assert_not_called()
+        self.latest.assert_not_called()
+        self.install.assert_not_called()
+        self.assertEqual(external.read_bytes(), b'private CLI')
+
+    def test_rechecks_private_cli_after_consent(self):
+        def answer(prompt):
+            self.binary.unlink()
+            return 'yes'
+
+        with (mock.patch('builtins.input', side_effect=answer),
+              contextlib.redirect_stderr(io.StringIO())):
+            self.assertEqual(cli_update.check_for_updates(self.root), 'failed')
+        self.version.assert_called_once_with(self.binary)
+        self.install.assert_not_called()
 
     def test_metadata_request_and_prompt_allow_another_batch(self):
         def latest():
@@ -81,7 +136,7 @@ class UpdateLockTests(unittest.TestCase):
 
         self.latest.side_effect = latest
         with mock.patch('builtins.input', side_effect=answer):
-            self.assertEqual(cli_update.check_for_updates(self.binary, self.root), 'declined')
+            self.assertEqual(cli_update.check_for_updates(self.root), 'declined')
         self.install.assert_not_called()
 
     def test_version_reads_and_installation_are_protected(self):
@@ -102,9 +157,9 @@ class UpdateLockTests(unittest.TestCase):
         self.version.side_effect = version
         self.install.side_effect = install
         with mock.patch('builtins.input', return_value='yes'):
-            self.assertEqual(cli_update.check_for_updates(self.binary, self.root), 'updated')
-        self.assertEqual(len(reads), 2)
-        self.install.assert_called_once_with(self.release, self.binary, self.root)
+            self.assertEqual(cli_update.check_for_updates(self.root), 'updated')
+        self.assertEqual(reads, [self.binary, self.binary])
+        self.install.assert_called_once_with(self.release, self.root)
         self.assertTrue(lock_available(self.root))
 
     def test_concurrent_update_is_not_repeated_or_downgraded(self):
@@ -112,7 +167,7 @@ class UpdateLockTests(unittest.TestCase):
             with self.subTest(installed_version=installed_version):
                 self.version.side_effect = ['1.11.2', installed_version]
                 with mock.patch('builtins.input', return_value='y'):
-                    self.assertEqual(cli_update.check_for_updates(self.binary, self.root), 'current')
+                    self.assertEqual(cli_update.check_for_updates(self.root), 'current')
                 self.install.assert_not_called()
                 self.assertTrue(lock_available(self.root))
 
@@ -122,7 +177,7 @@ class UpdateLockTests(unittest.TestCase):
             with self.subTest(status=status):
                 self.install.side_effect = error
                 with mock.patch('builtins.input', return_value='y'):
-                    self.assertEqual(cli_update.check_for_updates(self.binary, self.root), status)
+                    self.assertEqual(cli_update.check_for_updates(self.root), status)
                 self.assertTrue(lock_available(self.root))
 
 

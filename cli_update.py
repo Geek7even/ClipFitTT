@@ -121,19 +121,30 @@ def validate_candidate(binary, version, root):
                    capture_output=True, check=True, timeout=15)
 
 
-def install_release(release, binary, root):
+def _managed_binary(root, *, require_executable=False):
+    """Locate the installation's private CLI or raise if it cannot be used."""
+    binary = root / 'bin' / 'HandBrakeCLI'
+    if binary.parent.is_symlink() or binary.is_symlink():
+        raise ValueError('ClipFitTT 私有 HandBrakeCLI 或其 bin 目录是符号链接，已跳过更新。')
+    if require_executable and (not binary.is_file() or not os.access(binary, os.X_OK)):
+        raise FileNotFoundError('ClipFitTT 私有 HandBrakeCLI 缺失或不可执行，请重新运行安装程序。')
+    return binary
+
+
+def install_release(release, root):
     """Install a verified CLI, retaining notices and a previous-binary backup.
 
     Args:
         release: Validated metadata returned by latest_release().
-        binary: Managed executable path; its parent must already exist.
-        root: Installation root containing preset.json and local work space.
+        root: Installation or installer staging directory containing
+            preset.json and a bin directory for the private executable.
 
     Callers must obtain download consent and serialize access to the CLI.
     Validate before replacement, and restore the previous binary if the
     post-install version probe fails. Leave scratch files intact when an
     image cannot be unmounted safely.
     """
+    binary = _managed_binary(root)
     work = root / 'work'
     work.mkdir(exist_ok=True)
     directory = Path(tempfile.mkdtemp(prefix='cli-update-', dir=work))
@@ -154,6 +165,8 @@ def install_release(release, binary, root):
         source = mount / 'HandBrakeCLI'
         if not source.is_file():
             raise ValueError('官方安装包中没有 HandBrakeCLI。')
+        # Check the private path again after the download and mount.
+        binary = _managed_binary(root)
         # A sibling stage keeps executable replacement on one filesystem.
         fd, staged = tempfile.mkstemp(prefix='.HandBrakeCLI-', dir=binary.parent)
         os.close(fd)
@@ -223,9 +236,11 @@ def queue_lock(root, *, shared=False):
         yield
 
 
-def check_for_updates(binary, root):
-    """Check once, request consent, and return an update status.
+def check_for_updates(root):
+    """Check the private CLI, request consent, and return an update status.
 
+    A missing, nonexecutable, or symlinked private CLI fails the check
+    before release lookup. Encoder discovery may still use external CLIs.
     Return current, deferred, declined, updated, cancelled, or failed.
     Noninteractive runs never install. Report update failures without
     propagating them, so a completed video batch remains successful.
@@ -236,7 +251,7 @@ def check_for_updates(binary, root):
     app_logging.event('update_started', category='update')
     try:
         with queue_lock(root, shared=True):
-            current = binary_version(binary)
+            current = binary_version(_managed_binary(root, require_executable=True))
         release = latest_release()
         print(f'HandBrakeCLI：当前 {current}；官方稳定版 {release["version"]}', flush=True)
         if version_tuple(release['version']) <= version_tuple(current):
@@ -257,12 +272,12 @@ def check_for_updates(binary, root):
         with queue_lock(root):
             # Another batch may have installed this or a newer version
             # while this window waited for consent or the queue lock.
-            current = binary_version(binary)
+            current = binary_version(_managed_binary(root, require_executable=True))
             if version_tuple(release['version']) <= version_tuple(current):
                 app_logging.event('update_completed', category='update', status='current')
                 print(f'HandBrakeCLI 已是 {current}，无需重复更新。', flush=True)
                 return 'current'
-            install_release(release, binary, root)
+            install_release(release, root)
         app_logging.event('update_completed', category='update', status='updated')
         return 'updated'
     except KeyboardInterrupt:

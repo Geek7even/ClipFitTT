@@ -113,6 +113,10 @@ class UpdateTests(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
+        binary = self.root / 'bin/HandBrakeCLI'
+        binary.parent.mkdir()
+        binary.write_bytes(b'private CLI')
+        binary.chmod(0o755)
         self.release = dict(version='1.12.0', url='https://github.com/HandBrake/HandBrake/releases/download/1.12.0/HandBrakeCLI-1.12.0.dmg', sha256='0' * 64)
         self.addCleanup(mock.patch.stopall)
         mock.patch.object(cli_update, 'binary_version', return_value='1.11.2').start()
@@ -125,29 +129,29 @@ class UpdateTests(unittest.TestCase):
 
     def test_default_decline_never_downloads_or_installs(self):
         with mock.patch('builtins.input', return_value=''):
-            self.assertEqual(cli_update.check_for_updates(Path('CLI'), self.root), 'declined')
+            self.assertEqual(cli_update.check_for_updates(self.root), 'declined')
         self.install.assert_not_called()
 
     def test_only_explicit_yes_installs(self):
         with mock.patch('builtins.input', return_value='y'):
-            self.assertEqual(cli_update.check_for_updates(Path('CLI'), self.root), 'updated')
+            self.assertEqual(cli_update.check_for_updates(self.root), 'updated')
         self.install.assert_called_once()
 
     def test_noninteractive_never_installs(self):
         cli_update.sys.stdin.isatty.return_value = False
         with mock.patch('builtins.input', side_effect=AssertionError('must not prompt')):
-            self.assertEqual(cli_update.check_for_updates(Path('CLI'), self.root), 'deferred')
+            self.assertEqual(cli_update.check_for_updates(self.root), 'deferred')
         self.install.assert_not_called()
 
     def test_current_version_never_prompts(self):
         self.release['version'] = '1.11.2'
         with mock.patch('builtins.input', side_effect=AssertionError('must not prompt')):
-            self.assertEqual(cli_update.check_for_updates(Path('CLI'), self.root), 'current')
+            self.assertEqual(cli_update.check_for_updates(self.root), 'current')
         self.install.assert_not_called()
 
     def test_network_failure_does_not_fail_finished_video(self):
         with mock.patch.object(cli_update, 'latest_release', side_effect=TimeoutError('offline')):
-            self.assertEqual(cli_update.check_for_updates(Path('CLI'), self.root), 'failed')
+            self.assertEqual(cli_update.check_for_updates(self.root), 'failed')
         self.install.assert_not_called()
 
     def test_bad_download_digest_is_rejected(self):
@@ -183,7 +187,7 @@ class UpdateTests(unittest.TestCase):
                 # binary_version is mocked to return 1.11.2, so the final check
                 # against the proposed 1.12.0 exercises automatic rollback.
                 with self.assertRaises(ValueError):
-                    INSTALL_RELEASE(self.release, binary, root)
+                    INSTALL_RELEASE(self.release, root)
             self.assertEqual(binary.read_bytes(), b'original CLI')
             self.assertFalse(list((root / 'work').iterdir()))
 

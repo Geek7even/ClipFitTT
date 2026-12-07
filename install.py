@@ -199,7 +199,7 @@ def install(args):
                 if local_cli:
                     shutil.copy2(local_cli, stage / 'bin/HandBrakeCLI')
                 else:
-                    cli_update.install_release(cli_update.latest_release(), stage / 'bin/HandBrakeCLI', stage)
+                    cli_update.install_release(cli_update.latest_release(), stage)
                 # Store executable paths locally, outside the published package.
                 (stage / 'runtime_config.json').write_text(json.dumps(tools, indent=2) + '\n')
                 workflow = build_service.build(stage / 'generated', destination, sys.executable)

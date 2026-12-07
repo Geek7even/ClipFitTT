@@ -129,6 +129,25 @@ def check_unnamed_audio(module, media, ffmpeg):
         assert 'name' not in tags
 
 
+def check_very_short_video(module, media, ffmpeg):
+    """Transcode the two-frame MOV that fails during x264's second pass."""
+    source = media / 'two-frames.mov'
+    run([ffmpeg, '-v', 'error', '-f', 'lavfi', '-i',
+         'testsrc2=size=320x180:rate=25', '-frames:v', '2', '-c:v', 'mpeg4',
+         source])
+    original_bytes = source.read_bytes()
+    with contextlib.redirect_stdout(io.StringIO()), \
+            mock.patch.object(module, 'encode', wraps=module.encode) as encodes:
+        output = module.compress(source, module.LIMIT)
+    assert encodes.call_args_list
+    assert all('--no-multi-pass' in call.args[0] and '--turbo' not in call.args[0]
+               for call in encodes.call_args_list)
+    result = module.verify(module.probe(source), output, module.LIMIT)
+    assert result['video']['nb_frames'] == '2'
+    assert result['video']['avg_frame_rate'] == '25/1'
+    assert source.read_bytes() == original_bytes
+
+
 def main():
     """Exercise installation and media processing in temporary directories.
 
@@ -190,6 +209,7 @@ def main():
         assert module.probe(other)['video']['codec_name'] != 'h264'
         check_sharing_metadata(module, media, ffmpeg)
         check_unnamed_audio(module, media, ffmpeg)
+        check_very_short_video(module, media, ffmpeg)
         # Reinstallation must retain recovery data and dependency selection.
         recovery = app / 'work' / 'keep.txt'
         recovery.write_text('recovery data')
@@ -219,6 +239,7 @@ def main():
         print('Sharing metadata: tagged MOV remux, transcode, AAC retry, rotation/color, and source retention.')
         print('Unnamed stereo: unknown language, with/without timecode, strict metadata checks passed.')
         print('Progress: actual two-pass CLI JSON consumed; progress module included in isolated install.')
+        print('Very short video: two-frame MPEG-4 MOV converted with single-pass x264.')
         print('No service registration or network request.')
 
 
