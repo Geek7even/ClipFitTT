@@ -1,8 +1,8 @@
 # Publishing a ClipFitTT source release
 
-Current release: **ClipFitTT Beta 0.9.4**, technical version **0.9.4-beta.1**.
+Current release: **ClipFitTT Beta 0.9.5**, technical version **0.9.5-beta.1**.
 Treat this package as a pre-release. The complete version is read from VERSION;
-the workflow's numeric Apple version field uses 0.9.4, with the complete beta
+the workflow's numeric Apple version field uses 0.9.5, with the complete beta
 identifier retained separately in ClipFitTTVersion.
 
 Every GitHub push requires the privacy review in AGENTS.md, even for small
@@ -29,7 +29,7 @@ git config --local user.email 'YOUR_GITHUB_NOREPLY_EMAIL'
 git add .
 git diff --cached --stat
 git diff --cached
-git commit -m 'Prepare ClipFitTT 0.9.4-beta.1'
+git commit -m 'Prepare ClipFitTT 0.9.5-beta.1'
 git remote add origin https://github.com/YOUR_ACCOUNT/clipfittt.git
 git push -u origin main
 ```
@@ -37,10 +37,10 @@ git push -u origin main
 Optional release tag, after the initial push:
 
 ```sh
-git tag -a v0.9.4-beta.1 -m 'ClipFitTT Beta 0.9.4'
-git push origin v0.9.4-beta.1
-git archive --format=zip --prefix=clipfittt-0.9.4-beta.1/ \
-  --output=../clipfittt-0.9.4-beta.1-source.zip v0.9.4-beta.1
+git tag -a v0.9.5-beta.1 -m 'ClipFitTT Beta 0.9.5'
+git push origin v0.9.5-beta.1
+git archive --format=zip --prefix=clipfittt-0.9.5-beta.1/ \
+  --output=../clipfittt-0.9.5-beta.1-source.zip v0.9.5-beta.1
 ```
 
 If the local tag already exists, verify its target before pushing it; do not
@@ -53,6 +53,19 @@ external executable introduces separate upstream license/source obligations.
 
 GitHub Actions runs the offline unit/privacy checks for pushes and pull requests.
 Local smoke-test output is not proof of Intel or other untested macOS support.
+
+## Required post-push context compaction
+
+Every successful GitHub push must finish with one proactive `/compact`
+attempt, after remote verification and a concise handoff of the version,
+commit/tag, deployment state, validation, and outstanding work. Follow the
+mandatory post-push sequence in AGENTS.md; no separate user reminder is needed.
+One atomic push covering both a branch and a tag needs one compaction.
+
+Use a supported compaction interface or the application's actual command.
+If unavailable or unsuccessful, report compaction as pending and ask the user
+to run `/compact` when needed. A textual summary or a printed slash command
+must not be reported as completed context compaction.
 
 ## Standard project credits
 
@@ -84,6 +97,6 @@ project version when they differ.
 
 After selection, report the old/new display names, complete technical version,
 prerelease identifier, and Git tag in the completion report. Keep beta releases
-marked as prereleases. For reference, this package is ClipFitTT Beta 0.9.4,
-`0.9.4-beta.1`, with identifier `beta.1` and tag `v0.9.4-beta.1`.
+marked as prereleases. For reference, this package is ClipFitTT Beta 0.9.5,
+`0.9.5-beta.1`, with identifier `beta.1` and tag `v0.9.5-beta.1`.
 A version bump alone does not authorize a GitHub push or local deployment.

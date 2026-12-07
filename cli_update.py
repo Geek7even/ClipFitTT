@@ -110,7 +110,7 @@ def validate_candidate(binary, version, root):
         raise ValueError('安装包中的 CLI 版本与发布信息不符。')
     result = subprocess.run([str(binary), '--help'], capture_output=True,
                             text=True, check=True, timeout=15)
-    required = ('--multi-pass', '--crop-mode', '--no-metadata',
+    required = ('--json', '--multi-pass', '--crop-mode', '--no-metadata',
                 '--no-keep-aname', '--no-keep-subname',
                 '--automatic-naming-behaviour')
     if not all(flag in result.stdout + result.stderr for flag in required):

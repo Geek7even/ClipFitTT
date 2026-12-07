@@ -65,10 +65,10 @@ class MetadataTests(unittest.TestCase):
             compress.verify_metadata(self.info)
 
     def test_cli_without_privacy_flags_is_rejected_before_preset_probe(self):
-        flags = ['--multi-pass', '--crop-mode', '--no-metadata',
+        flags = ['--json', '--multi-pass', '--crop-mode', '--no-metadata',
                  '--no-keep-aname', '--no-keep-subname',
                  '--automatic-naming-behaviour']
-        for missing in flags[2:]:
+        for missing in flags:
             with self.subTest(missing=missing):
                 help_text = ' '.join(flag for flag in flags if flag != missing)
                 with mock.patch.object(cli_update, 'binary_version', return_value='1.12.0'), \

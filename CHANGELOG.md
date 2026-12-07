@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.9.5-beta.1 — 2026-12-07
+
+- Package the terminal progress improvements as ClipFitTT Beta 0.9.5
+  (0.9.5-beta.1), the first prerelease in the 0.9.5 series.
+
+- Replace repeated raw encoding output with a terminal-width-aware progress
+  panel: queue position, bitrate attempt, encoder pass, percentage, speed,
+  and CLI-provided ETA. Use plain phase records for redirected output or
+  very small terminals, and honor NO_COLOR.
+- Consume HandBrake JSON and FFmpeg progress separately from diagnostics.
+  Keep all stderr and unexpected stdout, bypass diagnostic capture for
+  animation frames, and log only controlled phase transitions.
+- Show source probing, remuxing, MP4 muxing, output validation, destination
+  copying, and size/SHA-256 verification as distinct stages. Preserve
+  non-overwriting saves, hash checks, source retention and cancellation.
+- Include the standard-library progress module in isolated installations
+  and verify terminal geometry, log isolation, protocol floods, failure
+  fallback, cancellation and actual two-pass JSON from a compatible CLI.
+
+- Document mandatory context compaction after verified GitHub pushes, with
+  explicit pending status when the current client cannot trigger compaction.
+
 ## 0.9.4-beta.1 — 2026-11-24
 
 - Package the hybrid logging improvements as ClipFitTT Beta 0.9.4

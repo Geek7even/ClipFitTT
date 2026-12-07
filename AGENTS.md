@@ -21,3 +21,27 @@ Before every GitHub push, including documentation-only changes and tags:
 Do not print discovered credential values in tool output or reports. Preserve
 already-published versioned release archives/tags unless a change is explicitly
 authorized. These instructions do not independently authorize a push.
+
+# Mandatory context compaction after GitHub pushes
+
+After every successful GitHub push, including documentation-only pushes and
+branch/tag pushes:
+
+1. Verify the actual remote refs and report the push and privacy-review result.
+2. Preserve a concise handoff covering the project version, commit/tag,
+   deployment state, validation, outstanding work, and active instructions.
+   Do not include credentials or unnecessary private data in that handoff.
+3. Proactively trigger `/compact` exactly once for the completed push
+   operation, without waiting for a separate user request. A single push
+   updating multiple refs requires one compaction, not one per ref.
+4. Use a supported context-compaction interface or the application's actual
+   `/compact` command. Printing `/compact` in a reply or running it as a shell
+   command does not compact the conversation.
+5. If the interface is unavailable or compaction fails, explicitly report
+   compaction as pending and explain the limitation. Prompt the user to run
+   `/compact` when manual action is required. Never claim that compaction ran
+   or that automatic execution is configured without verifying it.
+
+A failed push or a dry run does not complete this sequence. This rule does
+not independently authorize a GitHub push, a release publication, or a change
+to application settings.

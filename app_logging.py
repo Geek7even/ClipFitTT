@@ -35,8 +35,10 @@ NUMERIC_FIELDS = {
     'input_bytes', 'output_bytes', 'duration_ms', 'attempt', 'video_kbps',
     'audio_kbps', 'audio_tracks', 'width', 'height', 'returncode', 'files',
     'failures', 'removed', 'track_index', 'has_track_name', 'handler_generic',
+    'pass_index', 'pass_count',
 }
 STRING_FIELDS = {
+    'phase': {'probe', 'encode', 'remux', 'mux', 'validate', 'save', 'verify'},
     'tool': {'HandBrakeCLI', 'ffmpeg', 'ffprobe'},
     'stream': {'video', 'audio'},
     'reason': {'timeout', 'nonzero_exit', 'cancelled', 'exception', 'queue_busy',
@@ -303,6 +305,25 @@ class ConsoleCapture:
             return False
 
 
+def display_stream():
+    """Return the original console, bypassing only our capture wrappers."""
+    stream = sys.stdout
+    while isinstance(stream, ConsoleCapture):
+        stream = stream.console
+    return stream
+
+
+def display_write(text):
+    """Write transient UI without retaining ANSI frames in diagnostics."""
+    try:
+        stream = display_stream()
+        stream.write(text)
+        stream.flush()
+        return True
+    except Exception:
+        return False
+
+
 def event(name, **fields):
     """Emit within the current task; direct library use stays side-effect free."""
     task = _TASK.get()
@@ -362,10 +383,24 @@ def run_process(command, task, *, tool, progress=None):
     Read readiness avoids pipe deadlocks and unbounded readline buffers.
     Terminate/reap the child on cancellation. A failed sub-attempt does
     not itself mark the whole task failed, allowing the AAC retry path.
+    A progress consumer returns True only for protocol records it handles;
+    all other stdout, and all stderr, remain in the diagnostic tail.
     """
     task.capture('\nCOMMAND ' + shlex.join(map(str, command)) + '\n')
     event('tool_started', category='encode', level='info', tool=tool)
     started = time.monotonic()
+
+    def deliver(line):
+        """Preserve unexpected stdout even if a progress consumer fails."""
+        handled = False
+        if progress is not None:
+            try:
+                handled = bool(progress(line))
+            except Exception:
+                pass
+        if line and not handled:
+            task.capture(line + '\n')
+
     with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE, bufsize=0) as process:
         pending = ''
@@ -392,20 +427,15 @@ def run_process(command, task, *, tool, progress=None):
                             lines = pending.split('\n')
                             pending = lines.pop()[-8192:]
                             for line in lines:
-                                if line and 'Encoding:' not in line:
-                                    task.capture(line + '\n')
-                                try:
-                                    progress(line[-8192:])
-                                except Exception:
-                                    pass
+                                deliver(line[-8192:])
                     if process.poll() is not None:
                         exited = exited or time.monotonic()
                         # An unrelated descendant must not hold us open forever.
                         if time.monotonic() - exited > 2:
                             break
             code = process.wait()
-            if pending and 'Encoding:' not in pending:
-                task.capture(pending)
+            if pending:
+                deliver(pending)
         except BaseException:
             process.terminate()
             try:

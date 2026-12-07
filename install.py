@@ -18,7 +18,8 @@ import cli_update
 ROOT = Path(__file__).resolve().parent
 MINIMUM_CLI = '1.11.2'
 # Explicit ownership keeps reinstalls from replacing logs or recovery media.
-MANAGED_FILES = ('app_logging.py', 'oslog_bridge.c', 'cli_update.py', 'compress.py',
+MANAGED_FILES = ('app_logging.py', 'progress_ui.py', 'oslog_bridge.c',
+                 'cli_update.py', 'compress.py',
                  'preset.json', 'README.md', 'DESCRIPTION.txt',
                  'LICENSE', 'COPYRIGHT', 'THIRD_PARTY_NOTICES.md', 'PRIVACY.md',
                  'CONTRIBUTING.md', 'RELEASING.md', 'CHANGELOG.md', 'VERSION')

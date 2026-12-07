@@ -164,8 +164,20 @@ def main():
                 assert probes.call_count == 2
             with mock.patch.object(module, 'probe', wraps=module.probe) as probes, \
                     mock.patch.object(module, 'encode', wraps=module.encode) as encodes:
-                transcoded = module.compress(other, 1_500_000)
+                progress_updates = []
+                original_update = module.progress_ui.Phase.update
+                def record_progress(view, **values):
+                    """Observe real CLI JSON, not a fixture or stdout regex."""
+                    if values.get('name') == 'encode':
+                        progress_updates.append(values)
+                    return original_update(view, **values)
+                with mock.patch.object(module.progress_ui.Phase, 'update',
+                                       new=record_progress):
+                    transcoded = module.compress(other, 1_500_000)
                 assert probes.call_count == 1 + encodes.call_count
+                assert any(value.get('pass_count') == 2 and
+                           value.get('fraction') is not None
+                           for value in progress_updates), 'No real two-pass JSON progress observed'
         original_info = module.probe(source)
         remux_info = module.verify(original_info, remuxed, 100_000_000)
         module.verify(module.probe(other), transcoded, 1_500_000)
@@ -206,6 +218,7 @@ def main():
         print('Probe reuse: remux uses two probes; transcode uses one per attempt plus the source.')
         print('Sharing metadata: tagged MOV remux, transcode, AAC retry, rotation/color, and source retention.')
         print('Unnamed stereo: unknown language, with/without timecode, strict metadata checks passed.')
+        print('Progress: actual two-pass CLI JSON consumed; progress module included in isolated install.')
         print('No service registration or network request.')
 
 

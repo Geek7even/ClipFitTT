@@ -37,6 +37,12 @@ may contain private content even after the sharing metadata cleanup below.
 
 ## macOS Unified Logging
 
+The terminal progress panel is a local display channel. Its file names and
+ANSI animation frames do not enter diagnostic capture. Only controlled phase
+names and numeric pass indices/counts are added to structured phase events.
+Recognized CLI progress records are consumed separately; stderr and unexpected
+stdout still enter the bounded private failure-diagnostic tail.
+
 The optional local bridge uses the subsystem
 `io.github.geek7even.clipfittt`. Public fields contain controlled event names,
 version, random batch/task identifiers, counts, sizes, durations, and finite

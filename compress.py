@@ -20,6 +20,7 @@ from fractions import Fraction
 
 import app_logging
 import cli_update
+import progress_ui
 
 ROOT = Path(__file__).resolve().parent
 # Finder reports decimal MB; every successful output must be strictly smaller.
@@ -275,12 +276,16 @@ def publish(temp, source):
                               reason='io_error', private_detail=str(error))
             raise
         try:
-            with destination, temp.open('rb') as original:
-                shutil.copyfileobj(original, destination, length=1024 * 1024)
+            with destination, temp.open('rb') as original, progress_ui.phase('save') as view:
+                shutil.copyfileobj(original, view.monitor(destination, temp.stat().st_size),
+                                   length=1024 * 1024)
             if output.stat().st_size != temp.stat().st_size:
                 raise OSError('保存后的文件大小不一致。')
-            with temp.open('rb') as original, output.open('rb') as saved:
-                if hashlib.file_digest(original, 'sha256').digest() != hashlib.file_digest(saved, 'sha256').digest():
+            with temp.open('rb') as original, output.open('rb') as saved, progress_ui.phase('verify') as view:
+                total = temp.stat().st_size * 2
+                first = hashlib.file_digest(view.monitor(original, total), 'sha256').digest()
+                second = hashlib.file_digest(view.monitor(saved, total), 'sha256').digest()
+                if first != second:
                     raise OSError('保存后的文件校验不一致。')
             app_logging.event('publish_completed', category='publish',
                               output_bytes=output.stat().st_size,
@@ -324,14 +329,11 @@ def encoding_workspace():
 
 
 def encode(command, log):
-    """Run HandBrake with concurrent pipe draining and terminal progress."""
-    def progress(line):
-        if 'Encoding:' in line:
-            print('\r' + line.strip()[:160].ljust(100), end='', flush=True)
-
-    code = app_logging.run_process(command, log, tool='HandBrakeCLI',
-                                   progress=progress)
-    print()
+    """Display structured CLI progress without capturing animation frames."""
+    with progress_ui.phase('encode') as view:
+        code = app_logging.run_process(
+            [*command, '--json'], log, tool='HandBrakeCLI',
+            progress=progress_ui.HandBrakeProgress(view))
     if code:
         raise RuntimeError(f'HandBrake 编码失败（{code}）。诊断任务：{log}')
 
@@ -346,7 +348,8 @@ def remux(source, info, output, log):
     """
     # The candidate lives in scratch space; -y can replace it safely.
     command = [tool('ffmpeg'), '-hide_banner', '-nostdin', '-loglevel', 'warning',
-               '-y', '-copyts', '-start_at_zero', '-i', str(source),
+               '-y', '-nostats', '-progress', 'pipe:1',
+               '-copyts', '-start_at_zero', '-i', str(source),
                '-map', f'0:{info["video"]["index"]}', '-map', '0:a?',
                '-map_metadata', '-1', '-map_metadata:s', '-1',
                '-map_chapters', '-1', '-c', 'copy', '-movflags', '+faststart']
@@ -361,7 +364,10 @@ def remux(source, info, output, log):
         if audio_retry:
             print('直接封装未成功，重试仅将音频转换为 AAC；视频继续直接复制。', flush=True)
             command = command[:-1] + ['-c:a', 'aac', '-b:a', '128k', command[-1]]
-        code = app_logging.run_process(command, log, tool='ffmpeg')
+        with progress_ui.phase('remux') as view:
+            code = app_logging.run_process(
+                command, log, tool='ffmpeg',
+                progress=progress_ui.FFmpegProgress(view, info.get('duration')))
         if code == 0:
             return
         if not info['audio']:
@@ -396,6 +402,7 @@ def transcode(source, info, limit, working, log, *, probes=None):
     candidate = working / 'candidate.mp4'
     previous = None
     for attempt in range(1, 5):
+        progress_ui.set_attempt(attempt)
         app_logging.event('encode_attempt', category='encode', attempt=attempt,
                           video_kbps=video_kbps, audio_kbps=audio_kbps)
         print(f'第 {attempt} 次编码：视频 {video_kbps} kbps，音频每轨 {audio_kbps} kbps', flush=True)
@@ -465,7 +472,8 @@ def process_video(source, limit, log):
     source = Path(source).absolute()
     if not source.is_file() or source.suffix.lower() not in ('.mp4', '.mov'):
         raise RuntimeError('仅支持 MP4 / MOV 文件。')
-    info = probe(source)
+    with progress_ui.phase('probe'):
+        info = probe(source)
     probes = ProbeCache()
     size = source.stat().st_size
     codec = info['video']['codec_name']
@@ -492,7 +500,8 @@ def process_video(source, limit, log):
         if best is None:
             print('处理方式：HandBrake 限大小转码。', flush=True)
             best = transcode(source, info, limit, working, log, probes=probes)
-        verify(info, best, limit, probes=probes)
+        with progress_ui.phase('validate'):
+            verify(info, best, limit, probes=probes)
         print('正在保存到源目录并校验文件……', flush=True)
         result = publish(best, source)
         print('保存校验通过：文件大小和 SHA-256 一致。', flush=True)
@@ -507,7 +516,7 @@ def compress(source, limit):
     batch handler. Workspace cleanup/recovery is managed independently.
     """
     removed = clean_logs()
-    with task_log() as log:
+    with task_log() as log, progress_ui.file_scope(source):
         app_logging.event('logs_pruned', category='app', level='info', removed=removed)
         print(f'已清理超过 7 天的日志：{removed} 份。', flush=True)
         try:
@@ -569,9 +578,11 @@ def run_batch(args, batch):
             batch.event('queue_wait', reason='queue_busy')
             print('已有压缩任务，正在排队等待……', flush=True)
             fcntl.flock(lock, fcntl.LOCK_EX)
-        for filename in dict.fromkeys(args.files):
+        filenames = list(dict.fromkeys(args.files))
+        for index, filename in enumerate(filenames, 1):
             try:
-                compress(filename, args.limit_bytes)
+                with progress_ui.queue_item(index, len(filenames)):
+                    compress(filename, args.limit_bytes)
             except (RuntimeError, OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
                 failures += 1
                 print(f'\n失败：{filename}\n{error}', file=sys.stderr, flush=True)
